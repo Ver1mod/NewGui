@@ -5,11 +5,40 @@ local Player = game:GetService("Players").LocalPlayer
 
 local CoreGui: PlayerGui = game:GetService("CoreGui")
 local NewUI: ScreenGui
-if not game.CoreGui:FindFirstChild("NewUI") then
-	NewUI = Instance.new("ScreenGui", CoreGui)
-	NewUI.Name = "NewUI"
-else
-	NewUI = CoreGui.NewUI
+
+-- Returns the shared ScreenGui container, recreating it after a Destroy().
+local function GetNewUI()
+	if NewUI and NewUI.Parent then
+		return NewUI
+	end
+	local Existing = CoreGui:FindFirstChild("NewUI")
+	if Existing and Existing:IsA("ScreenGui") then
+		NewUI = Existing
+	else
+		NewUI = Instance.new("ScreenGui", CoreGui)
+		NewUI.Name = "NewUI"
+	end
+	return NewUI
+end
+
+-- Shared registry so a re-injected script can tear down previous instances.
+local SHARED_KEY = "__NewUI_Library_Shared_v1"
+local Shared = _G[SHARED_KEY]
+if Shared == nil or Shared.Version ~= 1 then
+	Shared = {
+		Version = 1,
+		Windows = {},
+	}
+	_G[SHARED_KEY] = Shared
+end
+
+local function ForgetWindow(Window)
+	for i, W in ipairs(Shared.Windows) do
+		if W == Window then
+			table.remove(Shared.Windows, i)
+			return
+		end
+	end
 end
 
 test.ElementOrder = {
@@ -48,6 +77,7 @@ end
 function GuiObject:Remove()
 	local Body: Frame = self.Source.MainWindow.Body -- self.MainWindow.Body
 	local Order = self.Instance.LayoutOrder
+	self:CancelTimer()
 	self.Instance:Destroy()
 	self.Source.Lines -= 1
 	for _, v: TextButton in Body:GetChildren() do
@@ -58,19 +88,31 @@ function GuiObject:Remove()
 	self.Source:UpdateSize()
 end
 
-function GuiObject:Timer(Timer: number, Callback): thread
-	if self.TimerThread and coroutine.status(self.TimerThread) then
-		coroutine.close(self.TimerThread)
+function GuiObject:CancelTimer()
+	local TimerThread = self.TimerThread
+	self.TimerThread = nil
+	if TimerThread and coroutine.status(TimerThread) ~= "dead" then
+		task.cancel(TimerThread)
 	end
-	self.TimerThread = coroutine.create(function()
-		local Timer = Timer
-		while Timer > 0 do
-			Timer -= task.wait()
+end
+
+function GuiObject:Timer(Timer: number, Callback: () -> ()): thread
+	self:CancelTimer()
+	local TimerThread: thread
+	TimerThread = task.delay(Timer, function()
+		if self.TimerThread == TimerThread then
+			self.TimerThread = nil
+		end
+		if self.Instance.Parent == nil then
+			return
 		end
 		Callback()
 	end)
-	coroutine.resume(self.TimerThread)
-	return self.TimerThread
+	self.TimerThread = TimerThread
+	if self.Source and self.Source._Threads then
+		self.Source._Threads[#self.Source._Threads + 1] = TimerThread
+	end
+	return TimerThread
 end
 
 local ToggleObject = setmetatable({}, GuiObject)
@@ -99,19 +141,92 @@ function test.Create(ClassName: string, Properties): Instance
 	return new
 end
 
+function test:_Connect(Signal, Callback)
+	local Connection = Signal:Connect(Callback)
+	self._Connections[#self._Connections + 1] = Connection
+	return Connection
+end
+
+function test:_Spawn(Callback)
+	local Threads = self._Threads
+	local i = 1
+	while i <= #Threads do
+		if coroutine.status(Threads[i]) == "dead" then
+			table.remove(Threads, i)
+		else
+			i += 1
+		end
+	end
+	local Thread = task.spawn(Callback)
+	table.insert(Threads, Thread)
+	return Thread
+end
+
+function test:Close()
+	if self._Destroyed then
+		return
+	end
+	self._Destroyed = true
+
+	for _, Thread in ipairs(self._Threads) do
+		if coroutine.status(Thread) ~= "dead" then
+			pcall(task.cancel, Thread)
+		end
+	end
+	table.clear(self._Threads)
+
+	for _, Connection in ipairs(self._Connections) do
+		pcall(function()
+			Connection:Disconnect()
+		end)
+	end
+	table.clear(self._Connections)
+
+	ForgetWindow(self)
+
+	if self.MainWindow then
+		self.MainWindow:Destroy()
+	end
+end
+
+function test.Destroy()
+	local Windows = {}
+	for _, Window in ipairs(Shared.Windows) do
+		Windows[#Windows + 1] = Window
+	end
+	for _, Window in ipairs(Windows) do
+		if not Window._Destroyed then
+			Window:Close()
+		end
+	end
+	table.clear(Shared.Windows)
+
+	if NewUI and NewUI.Parent then
+		NewUI:Destroy()
+	end
+	NewUI = nil
+end
+
 function test.new(TitleText: string)
 	local NewTest = setmetatable({}, test)
 	NewTest.MainUI = false
+	NewTest._Threads = {}
+	NewTest._Connections = {}
+	NewTest._Destroyed = false
+	table.insert(Shared.Windows, NewTest)
+
+	local UI = GetNewUI()
+
 	-- MainWindow
 	local Width: number = 0
-	for i,v: Frame in CoreGui.NewUI:GetChildren() do
+	for _, v in UI:GetChildren() do
 		if v:IsA("Frame") then
 			Width += v.AbsoluteSize.X + 4
 		end
 	end
 	
 	NewTest.MainWindow = test.Create("Frame", {
-		Parent = CoreGui.NewUI,
+		Parent = UI,
 		Name = TitleText,
 		BackgroundTransparency = 1,
 		BorderSizePixel = 0,
@@ -122,14 +237,16 @@ function test.new(TitleText: string)
 	local function DragModule(Gui: Frame)
 		local Mouse: PlayerMouse = game:GetService("Players").LocalPlayer:GetMouse()
 		local UIS = game:GetService("UserInputService")
-		Gui.InputBegan:Connect(function(input: InputObject)
+		NewTest:_Connect(Gui.InputBegan, function(input: InputObject)
 			if input.UserInputType == Enum.UserInputType.MouseButton1 then
-				local Difference = Vector2.new(Mouse.X, Mouse.Y) - Gui.AbsolutePosition
-				while UIS:IsMouseButtonPressed(Enum.UserInputType.MouseButton1) do
-					local result = Vector2.new(Mouse.X, Mouse.Y) - Difference
-					Gui.Position = UDim2.new(0, result.X, 0, result.Y)
-					task.wait()
-				end
+				NewTest:_Spawn(function()
+					local Difference = Vector2.new(Mouse.X, Mouse.Y) - Gui.AbsolutePosition
+					while UIS:IsMouseButtonPressed(Enum.UserInputType.MouseButton1) do
+						local result = Vector2.new(Mouse.X, Mouse.Y) - Difference
+						Gui.Position = UDim2.new(0, result.X, 0, result.Y)
+						task.wait()
+					end
+				end)
 			end
 		end)
 	end
@@ -187,7 +304,7 @@ function test.new(TitleText: string)
 		Text = "-"
 	})
 	
-	HideButton.MouseButton1Up:Connect(function()
+	NewTest:_Connect(HideButton.MouseButton1Up, function()
 		Body.Visible = not Body.Visible
 		if Body.Visible then
 			HideButton.Text = "-"
@@ -268,19 +385,21 @@ function test:AddToggle(Text: string, Callback)
 	self:UpdateSize()
 
 	-- Connect button
-	Element.MouseEnter:Connect(function()
+	self:_Connect(Element.MouseEnter, function()
 		Element.BackgroundTransparency = self.Colors.ElementHoverTransparency
 	end)
-	Element.MouseLeave:Connect(function()
+	self:_Connect(Element.MouseLeave, function()
 		Element.BackgroundTransparency = self.Colors.ElementTransparency
 	end)
 	
-	local State = false
 	local ToggleObject = ToggleObject.new(Element, self)
 	ToggleObject.State = false
-	Element.MouseButton1Up:Connect(function()
+	self:_Connect(Element.MouseButton1Up, function()
 		ToggleObject:ChangeState(not ToggleObject.State)
-		Callback(ToggleObject.State)
+		local State = ToggleObject.State
+		self:_Spawn(function()
+			Callback(State)
+		end)
 	end)
 	return ToggleObject
 end
@@ -302,14 +421,14 @@ function test:AddButton(Text:string, Callback)
 	self:UpdateSize()
 
 	-- Connect button
-	Element.MouseEnter:Connect(function()
+	self:_Connect(Element.MouseEnter, function()
 		Element.BackgroundTransparency = self.Colors.ElementHoverTransparency
 	end)
-	Element.MouseLeave:Connect(function()
+	self:_Connect(Element.MouseLeave, function()
 		Element.BackgroundTransparency = self.Colors.ElementTransparency
 	end)
-	Element.MouseButton1Up:Connect(function()
-		Callback()
+	self:_Connect(Element.MouseButton1Up, function()
+		self:_Spawn(Callback)
 	end)
 	return GuiObject.new(Element, self)
 end
@@ -350,10 +469,13 @@ function test:AddBox(Text:string, Callback)
 	self.Lines += 1
 	self:UpdateSize()
 
-	Element.FocusLost:Connect(function(enterPressed)
+	self:_Connect(Element.FocusLost, function(enterPressed)
 		if enterPressed then
-			Callback(Element.Text)
-			Element.PlaceholderText = string.format("%s | %s", Text, Element.Text)
+			local Value = Element.Text
+			self:_Spawn(function()
+				Callback(Value)
+			end)
+			Element.PlaceholderText = string.format("%s | %s", Text, Value)
 		end
 		Element.Text = ""
 	end)
