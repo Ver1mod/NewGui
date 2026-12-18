@@ -125,9 +125,10 @@ function test.new(TitleText: string)
 		Gui.InputBegan:Connect(function(input: InputObject)
 			if input.UserInputType == Enum.UserInputType.MouseButton1 then
 				local Difference = Vector2.new(Mouse.X, Mouse.Y) - Gui.AbsolutePosition
-				while UIS:IsMouseButtonPressed(Enum.UserInputType.MouseButton1) and task.wait() do
+				while UIS:IsMouseButtonPressed(Enum.UserInputType.MouseButton1) do
 					local result = Vector2.new(Mouse.X, Mouse.Y) - Difference
 					Gui.Position = UDim2.new(0, result.X, 0, result.Y)
+					task.wait()
 				end
 			end
 		end)
