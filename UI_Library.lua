@@ -49,13 +49,13 @@ function GuiObject:Remove()
 	local Body: Frame = self.Source.MainWindow.Body -- self.MainWindow.Body
 	local Order = self.Instance.LayoutOrder
 	self.Instance:Destroy()
-	Body.Size -= UDim2.new(0,0,0,20)
 	self.Source.Lines -= 1
 	for _, v: TextButton in Body:GetChildren() do
 		if v:IsA("GuiObject") and v.LayoutOrder > Order then
 			v.LayoutOrder -= 1
 		end
 	end
+	self.Source:UpdateSize()
 end
 
 function GuiObject:Timer(Timer: number, Callback): thread
@@ -222,17 +222,29 @@ function test:GetElement(Way2Get, Value, Source)
 		end
 	end
 end
+function test:UpdateSize()
+	local Body: Frame = self.MainWindow.Body
+	local Layout = Body:FindFirstChildOfClass("UIListLayout")
+	local Padding = Layout and Layout.Padding.Offset or 0
+	local Count = 0
+	for _, Element in Body:GetChildren() do
+		if Element:IsA("GuiObject") then
+			Count += 1
+		end
+	end
+	Body.Size = UDim2.new(1, 0, 0, Count * self.ElementSize.Y.Offset + math.max(Count - 1, 0) * Padding)
+end
 function test:RemoveElement(v: TextButton)
 	local Body: Frame = self.MainWindow.Body -- self.MainWindow.Body
 	local Order = v.LayoutOrder
 	v:Destroy()
-	Body.Size -= UDim2.new(0,0,0,20)
-	self.Lines -= 2
+	self.Lines -= 1
 	for _, v: TextButton in Body:GetChildren() do
 		if v:IsA("GuiObject") and v.LayoutOrder > Order then
 			v.LayoutOrder -= 1
 		end
 	end
+	self:UpdateSize()
 end
 function test:AddToggle(Text: string, Callback)
 	local Body = self.MainWindow.Body
@@ -253,7 +265,7 @@ function test:AddToggle(Text: string, Callback)
 	Status.BorderSizePixel = 0
 	-- Register toggle
 	self.Lines += 1
-	Body.Size += UDim2.new(0,0,0,20)
+	self:UpdateSize()
 
 	-- Connect button
 	Element.MouseEnter:Connect(function()
@@ -287,7 +299,7 @@ function test:AddButton(Text:string, Callback)
 	
 	-- Register button
 	self.Lines += 1
-	Body.Size += UDim2.new(0,0,0,20)
+	self:UpdateSize()
 
 	-- Connect button
 	Element.MouseEnter:Connect(function()
@@ -315,7 +327,7 @@ function test:AddLabel(Text:string)
 	Element.BackgroundTransparency = self.Colors.ElementTransparency
 	-- Register button
 	self.Lines += 1
-	Body.Size += UDim2.new(0,0,0,20)
+	self:UpdateSize()
 
 	return GuiObject.new(Element, self)
 end
@@ -336,7 +348,7 @@ function test:AddBox(Text:string, Callback)
 	Element.BackgroundTransparency = self.Colors.ElementTransparency
 	-- Register button
 	self.Lines += 1
-	Body.Size += UDim2.new(0,0,0,20)
+	self:UpdateSize()
 
 	Element.FocusLost:Connect(function(enterPressed)
 		if enterPressed then
